@@ -41,6 +41,7 @@ import type {
   PotokProcessNode,
   PotokProcessWarning,
   PotokProfile,
+  PotokSaveEventReply,
   PotokSdk,
   PotokReaction,
   PotokRole,
@@ -99,6 +100,12 @@ import type {
 // cells as Potok does. What does not fit in localStorage lives until the next
 // reload.
 //
+// The events an app keeps in its group's calendar (`saveEvent`, `cancelEvent`,
+// `setEventReminders`) are in `potok-dev:events`, by key, with each viewer's
+// own reminders. The mock keeps them and says on the console what Potok's
+// calendar would show; any member may add one, as `create_events` is everyone's
+// by default, and only its author or the editor changes it.
+//
 // Collections (`getConfig`, `insertValue` with a collection, ...) follow the
 // rules of the app's config like the server does, for the viewer `?viewer=`
 // plays: see "Collections and rules" below. A rule's process runs its graph
@@ -113,6 +120,9 @@ const PLACES_STORAGE_KEY = 'potok-dev:places';
 const PLACE_SHAPES_STORAGE_KEY = 'potok-dev:place-shapes';
 const SHAPE_LEVELS = [6, 8, 10, 12, 14, 16];
 const MAP_CONFIG_STORAGE_KEY = 'potok-dev:map-config';
+const EVENTS_STORAGE_KEY = 'potok-dev:events';
+const EVENT_KEY = /^[A-Za-z0-9._:-]{1,64}$/;
+const REMINDER_MINUTES = [0, 5, 15, 30, 60, 120, 1440, 2880, 10080];
 const POLL_PAGE_SIZE = 30;
 const LINK_PARAM = 'at';
 const DEFAULT_LIST_LIMIT = 50;
@@ -233,6 +243,36 @@ function finishDevTask(id: number) {
 const subgroupListeners = new Set<() => void>();
 const sheetListeners = new Set<(id: number) => void>();
 const linkListeners = new Set<(change: { group_id: number | null; entry: number | null }) => void>();
+
+// An event the app keeps, as Potok's calendar would hold it.
+type DevEvent = {
+  id: number;
+  key: string;
+  creator_id: number;
+  title: string;
+  starts_at: string;
+  ends_at: string;
+  place: string;
+  point: { lat: number; lng: number } | null;
+  description: string;
+  reminders: number[];
+  cancelled: boolean;
+  /** Each viewer's own reminders, by profile id. */
+  own: Record<string, number[]>;
+};
+
+function loadEvents(): Record<string, DevEvent> {
+  try {
+    const stored: unknown = JSON.parse(localStorage.getItem(EVENTS_STORAGE_KEY) || '{}');
+    return stored && typeof stored === 'object' && !Array.isArray(stored) ? (stored as Record<string, DevEvent>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveEvents(events: Record<string, DevEvent>) {
+  localStorage.setItem(EVENTS_STORAGE_KEY, JSON.stringify(events));
+}
 
 // Places that did not fit in localStorage, until the next reload.
 let memoryPlaces: PotokPlace[] | null = null;
@@ -2259,6 +2299,115 @@ function createServer(el: HTMLElement) {
       return { ok: true };
     },
 
+    // As `Events.AppEvents`: the whole event every time, in the viewer's name.
+    saveEvent(key: unknown, event: unknown): PotokSaveEventReply | PotokError {
+      if (devViewer === 'guest') return forbidden;
+      if (!viewerMember) return { ok: false, error: 'not_a_member', message: "Only the group's members use its calendar." };
+      if (typeof key !== 'string' || !EVENT_KEY.test(key)) return { ok: false, error: 'invalid_key' };
+      if (!event || typeof event !== 'object') return { ok: false, error: 'invalid_event' };
+
+      const attrs = event as Record<string, unknown>;
+      const fields: string[] = [];
+      const text = (value: unknown) => (typeof value === 'string' ? value : '');
+      const title = text(attrs.title).trim();
+      const startsAt = typeof attrs.startsAt === 'string' ? Date.parse(attrs.startsAt) : NaN;
+      const endsAt =
+        attrs.endsAt === undefined || attrs.endsAt === null
+          ? startsAt + 3_600_000
+          : typeof attrs.endsAt === 'string'
+            ? Date.parse(attrs.endsAt)
+            : NaN;
+      const point = attrs.point as { lat?: unknown; lng?: unknown } | null | undefined;
+      const inRange = (n: unknown, bound: number) => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) <= bound;
+      const reminders = attrs.reminders ?? [];
+
+      if (title === '' || title.length > 200) fields.push('title');
+      if (Number.isNaN(startsAt)) fields.push('starts_at');
+      if (Number.isNaN(endsAt) || endsAt < startsAt) fields.push('ends_at');
+      if (point && !(inRange(point.lat, 90) && inRange(point.lng, 180))) fields.push('point');
+      if (text(attrs.place).length > 300) fields.push('place');
+      if (text(attrs.description).length > 5000) fields.push('description');
+      if (
+        !Array.isArray(reminders) ||
+        reminders.length > 5 ||
+        !reminders.every((minutes) => REMINDER_MINUTES.includes(minutes as number))
+      )
+        fields.push('reminders');
+      if (fields.length > 0) return { ok: false, error: 'invalid_event', message: 'Could not save the event.', fields };
+
+      const events = loadEvents();
+      const found = events[key];
+      if (found && found.creator_id !== viewerId && !viewerManages) return forbidden;
+
+      const saved: DevEvent = {
+        id: found?.id ?? nextId(),
+        key,
+        creator_id: found?.creator_id ?? (viewerId as number),
+        title,
+        starts_at: new Date(startsAt).toISOString(),
+        ends_at: new Date(endsAt).toISOString(),
+        place: text(attrs.place).trim(),
+        point: point ? { lat: point.lat as number, lng: point.lng as number } : null,
+        description: text(attrs.description),
+        reminders: [...new Set(reminders as number[])].sort((a, b) => a - b),
+        cancelled: false,
+        own: found?.own ?? {},
+      };
+      events[key] = saved;
+      saveEvents(events);
+      console.info(
+        `[potok-dev] saveEvent ${key}: in potok the group's calendar ${found ? 'changes' : 'gets'} "${saved.title}" ` +
+          `${saved.starts_at} - ${saved.ends_at}${saved.place ? ` at ${saved.place}` : ''}, organizer's reminders [${saved.reminders}].`,
+      );
+      return { ok: true, id: saved.id, created: !found };
+    },
+
+    cancelEvent(key: unknown): { ok: true } | PotokError {
+      if (devViewer === 'guest') return forbidden;
+      if (!viewerMember) return { ok: false, error: 'not_a_member', message: "Only the group's members use its calendar." };
+      if (typeof key !== 'string' || !EVENT_KEY.test(key)) return { ok: false, error: 'invalid_key' };
+
+      const events = loadEvents();
+      const found = events[key];
+      if (!found) return { ok: false, error: 'not_found' };
+      if (found.cancelled) return { ok: true };
+      if (found.creator_id !== viewerId && !viewerManages) return forbidden;
+
+      events[key] = { ...found, cancelled: true };
+      saveEvents(events);
+      console.info(`[potok-dev] cancelEvent ${key}: in potok "${found.title}" leaves the calendar, telling nobody.`);
+      return { ok: true };
+    },
+
+    setEventReminders(key: unknown, minutes: unknown): { ok: true } | PotokError {
+      if (devViewer === 'guest') return forbidden;
+      if (!viewerMember) return { ok: false, error: 'not_a_member', message: "Only the group's members use its calendar." };
+      if (typeof key !== 'string' || !EVENT_KEY.test(key)) return { ok: false, error: 'invalid_key' };
+
+      const events = loadEvents();
+      const found = events[key];
+      if (!found) return { ok: false, error: 'not_found' };
+
+      const own = { ...found.own };
+      if (minutes === null) {
+        delete own[String(viewerId)];
+      } else if (
+        Array.isArray(minutes) &&
+        minutes.length <= 5 &&
+        minutes.every((value) => REMINDER_MINUTES.includes(value as number))
+      ) {
+        own[String(viewerId)] = [...new Set(minutes as number[])].sort((a, b) => a - b);
+      } else {
+        return { ok: false, error: 'invalid_event', message: 'Could not save the event.', fields: ['reminders'] };
+      }
+
+      events[key] = { ...found, own };
+      saveEvents(events);
+      const mine = own[String(viewerId)] ?? found.reminders;
+      console.info(`[potok-dev] setEventReminders ${key}: the viewer is reminded [${mine}] minutes before "${found.title}".`);
+      return { ok: true };
+    },
+
     toggleGroupReaction(id: number, emoji: string): { ok: true; reactions: PotokReaction[] } | PotokError {
       const subgroups = loadSubgroups();
       const group = Object.values(subgroups)
@@ -3470,6 +3619,18 @@ function createSdk(server: DevServer): PotokSdk {
 
     async openMap(point) {
       return server.openMap(point?.lat, point?.lng, point?.label);
+    },
+
+    async saveEvent(key, event) {
+      return server.saveEvent(key, event);
+    },
+
+    async cancelEvent(key) {
+      return server.cancelEvent(key);
+    },
+
+    async setEventReminders(key, minutes) {
+      return server.setEventReminders(key, Array.isArray(minutes) ? minutes : null);
     },
 
     async toggleGroupReaction(id, emoji) {

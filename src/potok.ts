@@ -76,8 +76,10 @@ export type PotokError = {
     | "invalid_outcome"
     /** `completeTask`: the rule's process was taken away. */
     | "process_inactive"
-    /** `setPersonal` and the rest: a key is 1 to 64 letters, digits and `_ . : -`. */
+    /** `setPersonal`, `saveEvent` and the rest: a key is 1 to 64 letters, digits and `_ . : -`. */
     | "invalid_key"
+    /** `saveEvent`: what the event refused; `fields` names it. */
+    | "invalid_event"
     /** `setPersonal`: the value is over 16 KB as JSON. */
     | "too_big"
     /** `setPersonal`: the app keeps 100 keys for this person already. */
@@ -98,6 +100,39 @@ export type PotokError = {
   path?: string;
   /** `createChildren`: the position of the child that failed; nothing was saved. */
   index?: number;
+  /** `invalid_event`: what the event refused, by the names `saveEvent` takes (`title`, `starts_at`, `ends_at`, `point`, `place`, `description`, `reminders`). */
+  fields?: string[];
+};
+
+/** Minutes before an event's start that a reminder may come. */
+export type PotokReminderMinutes = 0 | 5 | 15 | 30 | 60 | 120 | 1440 | 2880 | 10080;
+
+/**
+ * An event the app keeps in its group's calendar (`saveEvent`), the whole of it
+ * every time: what is left out is cleared.
+ */
+export type PotokEventAttrs = {
+  title: string;
+  /** ISO 8601 moment, read in the zone of the viewer's page, which a new event keeps. */
+  startsAt: string;
+  /** ISO 8601 moment, not before the start; without it the event lasts an hour. A deadline ends when it starts. */
+  endsAt?: string | null;
+  /** The place in words, at most 300 characters. */
+  place?: string | null;
+  /** The place on a map, in degrees. */
+  point?: { lat: number; lng: number } | null;
+  /** Markdown, at most 5000 characters. */
+  description?: string | null;
+  /** The organizer's reminders, for every member who has not picked their own; `[]` for none. At most 5. */
+  reminders?: PotokReminderMinutes[] | null;
+};
+
+export type PotokSaveEventReply = {
+  ok: true;
+  /** The event's id in Potok. */
+  id: number;
+  /** False when the key had an event already, which is now changed (and back, if it was cancelled). */
+  created: boolean;
 };
 
 /** A data value, as returned by insert and sent to new value listeners. */
@@ -1222,6 +1257,34 @@ export type PotokSdk = {
    * range, `forbidden` for a guest. The app ends with the page.
    */
   openMap(point: { lat: number; lng: number; label?: string | null }): Promise<{ ok: true } | PotokError>;
+  /**
+   * Puts an event in this group's calendar under a key of the app's own (1 to
+   * 64 letters, digits and `_ . : -`, unique in the group), or changes the one
+   * it keeps there, in the viewer's name and with the viewer's rights: a new
+   * one needs `create_events`, a change its author or `manage_events`
+   * (`forbidden` otherwise), and only members reach the calendar
+   * (`not_a_member`). `event` is the whole event and what it leaves out is
+   * cleared. A cancelled one comes back, with members' own reminders. Events
+   * from an app are never announced in the chat, and a change pushes nobody:
+   * the reminders follow the new time. The app reaches no event a person
+   * added. With `cancelEvent`, at most 120 events an hour per person.
+   */
+  saveEvent(key: string, event: PotokEventAttrs): Promise<PotokSaveEventReply | PotokError>;
+  /**
+   * Cancels the event the app keeps under `key`, telling nobody; a later
+   * `saveEvent` brings it back. `{ok: true}` also for one already cancelled,
+   * `not_found` when there is none, `forbidden` unless the viewer wrote it or
+   * holds `manage_events`.
+   */
+  cancelEvent(key: string): Promise<{ ok: true } | PotokError>;
+  /**
+   * The viewer's own reminders for the event the app keeps under `key`, in
+   * place of the organizer's: `[]` for none, `null` for the organizer's again.
+   * Each person sets their own and nobody else's, so an app gives a reminder to
+   * those an event concerns as each of them acts. `not_found` when there is no
+   * such event.
+   */
+  setEventReminders(key: string, minutes: PotokReminderMinutes[] | null): Promise<{ ok: true } | PotokError>;
   /**
    * Adds the viewer's reaction to a group below this one, or takes it back, as
    * a click on a reaction does. Counts as a write for the rate limit.
