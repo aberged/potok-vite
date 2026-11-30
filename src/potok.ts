@@ -129,8 +129,8 @@ export type PotokEventAttrs = {
 
 export type PotokSaveEventReply = {
   ok: true;
-  /** The event's id in Potok. */
-  id: number;
+  /** The event's id in Potok (`event_id`, as `id` belongs to the call). */
+  event_id: number;
   /** False when the key had an event already, which is now changed (and back, if it was cancelled). */
   created: boolean;
 };

@@ -2359,7 +2359,7 @@ function createServer(el: HTMLElement) {
         `[potok-dev] saveEvent ${key}: in potok the group's calendar ${found ? 'changes' : 'gets'} "${saved.title}" ` +
           `${saved.starts_at} - ${saved.ends_at}${saved.place ? ` at ${saved.place}` : ''}, organizer's reminders [${saved.reminders}].`,
       );
-      return { ok: true, id: saved.id, created: !found };
+      return { ok: true, event_id: saved.id, created: !found };
     },
 
     cancelEvent(key: unknown): { ok: true } | PotokError {
