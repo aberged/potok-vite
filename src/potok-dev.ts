@@ -20,6 +20,8 @@ import type {
   PotokGroupTab,
   PotokListedValue,
   PotokListOptions,
+  PotokLiveMessage,
+  PotokLiveProfile,
   PotokManaged,
   PotokMapConfig,
   PotokNewChild,
@@ -105,6 +107,11 @@ import type {
 // own reminders. The mock keeps them and says on the console what Potok's
 // calendar would show; any member may add one, as `create_events` is everyone's
 // by default, and only its author or the editor changes it.
+//
+// The app's live room (`joinLive`, `broadcast`, `onBroadcast`, `onPresence`)
+// is this browser's tabs of the same app: open another with `?viewer=member`
+// and the two see each other and hear what the other sends. See "The app's
+// live room" at the end.
 //
 // Collections (`getConfig`, `insertValue` with a collection, ...) follow the
 // rules of the app's config like the server does, for the viewer `?viewer=`
@@ -883,6 +890,23 @@ const viewerId = viewerIds[devViewer];
 const viewerMember = devViewer === 'editor' || devViewer === 'reader' || devViewer === 'member';
 const viewerManages = devViewer === 'editor';
 const onList = (keys: string[] | undefined) => (keys ?? []).some((key) => viewerRoleKeys[devViewer].includes(key));
+
+// The profile of a viewer `?viewer=` plays, as `getCurrentProfile`, a value's
+// author and the live room show it: the editor is `dev-user`, the others
+// `dev-<viewer>` with their own id and picture. Null for a guest.
+function devViewerProfile(viewer: DevViewer = devViewer): PotokProfile | null {
+  const id = viewerIds[viewer];
+  if (id === null) return null;
+  if (viewer === 'editor') return devProfile;
+
+  return {
+    ...devProfile,
+    id,
+    username: `dev-${viewer}`,
+    profile_picture_url: `https://api.dicebear.com/9.x/thumbs/svg?seed=potok-dev-${viewer}`,
+    admin: false,
+  };
+}
 
 type DevRule = Required<Omit<PotokRule, 'closes_at' | 'under' | 'score'>> & {
   ruled: boolean;
@@ -2071,6 +2095,7 @@ function createServer(el: HTMLElement) {
 
       syncValues();
       const now = timestamp();
+      const author = devViewerProfile() ?? devProfile;
       const row: PotokListedValue = {
         id: values.reduce((max, v) => Math.max(max, v.id), 0) + 1,
         content: 'data:',
@@ -2079,8 +2104,8 @@ function createServer(el: HTMLElement) {
         is_data: true,
         group_id: 1,
         parent_id: null,
-        creator_id: devProfile.id,
-        creator_username: devProfile.username,
+        creator_id: author.id,
+        creator_username: author.username,
         description_id: ownDescriptionId,
         inserted_at: now,
         updated_at: now,
@@ -2174,7 +2199,7 @@ function createServer(el: HTMLElement) {
 
     // A guest (`?viewer=guest`) has no profile.
     currentProfile(): { ok: true; profile: PotokProfile | null } {
-      return { ok: true, profile: viewerId === null ? null : devProfile };
+      return { ok: true, profile: devViewerProfile() };
     },
 
     listSubgroups(
@@ -3829,6 +3854,35 @@ function createSdk(server: DevServer): PotokSdk {
       return () => newValueListeners.delete(added);
     },
 
+    async joinLive() {
+      const reply = await joinDevLive();
+      if (reply.ok) tellLive(livePresenceListeners, reply.profiles);
+      return reply;
+    },
+
+    async leaveLive() {
+      return leaveDevLive();
+    },
+
+    async broadcast(data) {
+      return broadcastDevLive(typeof data === 'string' ? data : JSON.stringify(data ?? {}));
+    },
+
+    onBroadcast(listener) {
+      if (typeof listener !== 'function') return () => {};
+
+      const added = listener as (message: PotokLiveMessage) => void;
+      liveBroadcastListeners.add(added);
+      return () => liveBroadcastListeners.delete(added);
+    },
+
+    onPresence(listener) {
+      if (typeof listener !== 'function') return () => {};
+
+      livePresenceListeners.add(listener);
+      return () => livePresenceListeners.delete(listener);
+    },
+
     async getMapConfig() {
       return server.mapConfig();
     },
@@ -4048,6 +4102,217 @@ function devHash(html: string): string {
   }
 
   return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+// --- The app's live room (`joinLive`, `leaveLive`, `broadcast`, `onBroadcast`,
+// `onPresence`, as `GroupLive.Show.AppLive`)
+//
+// In potok the room is every page, on any device, that has this app of this
+// group open and joined. Here it is this browser's tabs of the same app
+// (`?app=`): messages go over a BroadcastChannel, and who is in the room is
+// read from Web Locks, one held by each tab in it until it leaves or closes,
+// so a closed tab goes out by itself. A second tab with `?viewer=member`
+// comes in as someone else. Nothing is stored, as in potok.
+
+const LIVE_NAME = `potok-dev:live:${ownDescriptionId ?? 'default'}`;
+const LIVE_VIEWERS = new Set<string>(['editor', 'reader', 'member']);
+const LIVE_BURST = 40;
+const LIVE_WINDOW_MS = 2_000;
+const LIVE_MAX_BYTES = 4_096;
+// How often a tab in the room looks for a tab that closed without a word.
+const LIVE_CHECK_MS = 5_000;
+
+type DevLiveSignal =
+  | { type: 'message'; message: PotokLiveMessage }
+  | { type: 'came' }
+  | { type: 'left'; seat: string };
+
+const liveBroadcastListeners = new Set<(message: PotokLiveMessage) => void>();
+const livePresenceListeners = new Set<(profiles: PotokLiveProfile[]) => void>();
+// Seats whose tab said it left, while its lock may still be letting go.
+const liveLeft = new Set<string>();
+let liveChannel: BroadcastChannel | null = null;
+// This tab's place in the room: the key of its lock and how to let the lock go.
+let liveSeat: { key: string; release: () => void; check: number } | null = null;
+let liveTold = '';
+let liveTokens = LIVE_BURST;
+let liveRefilledAt = performance.now();
+let liveHinted = false;
+
+const liveForbidden: PotokError = { ok: false, error: 'forbidden', message: 'Your roles in this group do not allow that.' };
+const liveNotMember: PotokError = {
+  ok: false,
+  error: 'not_a_member',
+  message: "Only the group's members join its apps' live rooms.",
+};
+
+function tellLive<T>(listeners: Set<(payload: T) => void>, payload: T) {
+  listeners.forEach((listener) => {
+    try {
+      listener(payload);
+    } catch (error) {
+      console.error(error);
+    }
+  });
+}
+
+function liveRow(viewer: string): PotokLiveProfile | null {
+  const profile = LIVE_VIEWERS.has(viewer) ? devViewerProfile(viewer as DevViewer) : null;
+  return profile && { profile_id: profile.id, username: profile.username, profile_picture_url: profile.profile_picture_url };
+}
+
+function liveSignal(signal: DevLiveSignal) {
+  if (typeof BroadcastChannel !== 'function') return;
+
+  if (!liveChannel) {
+    liveChannel = new BroadcastChannel(LIVE_NAME);
+    liveChannel.onmessage = ({ data }: MessageEvent<DevLiveSignal>) => {
+      // A tab outside the room hears nothing.
+      if (!liveSeat) return;
+
+      if (data.type === 'message') {
+        tellLive(liveBroadcastListeners, data.message);
+      } else {
+        if (data.type === 'left') liveLeft.add(data.seat);
+        void tellPresence(true);
+      }
+    };
+  }
+
+  liveChannel.postMessage(signal);
+}
+
+// Who is in the room, one row per profile, as `AppLive.profiles/1` sorts them.
+async function liveRoom(): Promise<PotokLiveProfile[]> {
+  if (!liveSeat) return [];
+
+  const rows = new Map<number, PotokLiveProfile>();
+  const seat = (viewer: string) => {
+    const row = liveRow(viewer);
+    if (row) rows.set(row.profile_id, row);
+  };
+
+  const prefix = `${LIVE_NAME}:`;
+  const held = typeof navigator.locks?.query === 'function' ? ((await navigator.locks.query()).held ?? []) : [];
+  for (const lock of held) {
+    if (!lock.name?.startsWith(prefix)) continue;
+
+    const [key, viewer] = lock.name.slice(prefix.length).split(':');
+    if (!liveLeft.has(key)) seat(viewer);
+  }
+  // This tab, also where there are no Web Locks.
+  seat(devViewer);
+
+  return [...rows.values()].sort((a, b) =>
+    a.username < b.username ? -1 : a.username > b.username ? 1 : a.profile_id - b.profile_id,
+  );
+}
+
+// Potok pushes the room on every coming and going, also when the list stays
+// the same; the check for closed tabs tells only a change.
+async function tellPresence(always: boolean) {
+  const profiles = await liveRoom();
+  const text = JSON.stringify(profiles);
+  if (!liveSeat || (!always && text === liveTold)) return;
+
+  liveTold = text;
+  tellLive(livePresenceListeners, profiles);
+}
+
+async function joinDevLive(): Promise<{ ok: true; profiles: PotokLiveProfile[] } | PotokError> {
+  if (devViewer === 'guest') return liveForbidden;
+  if (!viewerMember) return liveNotMember;
+
+  if (!liveSeat) {
+    const seat = { key: Math.random().toString(36).slice(2), release: () => {}, check: 0 };
+    liveSeat = seat;
+
+    if (typeof navigator.locks?.request === 'function') {
+      await new Promise<void>((held) => {
+        void navigator.locks.request(
+          `${LIVE_NAME}:${seat.key}:${devViewer}`,
+          () =>
+            new Promise<void>((letGo) => {
+              seat.release = letGo;
+              held();
+            }),
+        );
+      });
+    } else {
+      console.info('[potok-dev] joinLive: without Web Locks (http:// other than localhost) the room shows only this tab; messages still reach the others.');
+    }
+
+    // The app left while the lock was on its way.
+    if (liveSeat !== seat) {
+      seat.release();
+      return { ok: true, profiles: [] };
+    }
+
+    seat.check = window.setInterval(() => void tellPresence(false), LIVE_CHECK_MS);
+    liveSignal({ type: 'came' });
+
+    if (!liveHinted) {
+      liveHinted = true;
+      window.addEventListener('pagehide', () => {
+        if (liveSeat) liveSignal({ type: 'left', seat: liveSeat.key });
+      });
+      console.info(
+        `[potok-dev] joinLive: the room is this browser's tabs of this app; open ${location.pathname}?viewer=member${ownDescriptionId ? `&app=${ownDescriptionId}` : ''} in another tab to see someone come in.`,
+      );
+    }
+  }
+
+  const profiles = await liveRoom();
+  liveTold = JSON.stringify(profiles);
+  return { ok: true, profiles };
+}
+
+function leaveDevLive(): { ok: true } | PotokError {
+  if (devViewer === 'guest') return liveForbidden;
+
+  const seat = liveSeat;
+  if (seat) {
+    liveSeat = null;
+    liveTold = '';
+    window.clearInterval(seat.check);
+    liveSignal({ type: 'left', seat: seat.key });
+    seat.release();
+  }
+
+  return { ok: true };
+}
+
+// A JSON object of at most 4 KB, as `AppLive.decode/1` takes it.
+function liveData(text: string): Record<string, unknown> | null {
+  if (new TextEncoder().encode(text).length > LIVE_MAX_BYTES) return null;
+
+  try {
+    const data: unknown = JSON.parse(text);
+    return data && typeof data === 'object' && !Array.isArray(data) ? (data as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+function broadcastDevLive(text: string): { ok: true } | PotokError {
+  if (devViewer === 'guest') return liveForbidden;
+  if (!viewerMember) return liveNotMember;
+
+  // 40 in a row, refilled over 2 s; a refused message takes no token.
+  const now = performance.now();
+  const tokens = Math.min(LIVE_BURST, liveTokens + ((now - liveRefilledAt) * LIVE_BURST) / LIVE_WINDOW_MS);
+  if (tokens < 1) {
+    return { ok: false, error: 'rate_limited', message: 'Too many messages in a short time. Try again shortly.' };
+  }
+
+  const data = liveData(text);
+  if (!data) return { ok: false, error: 'invalid_value', message: 'A message is a JSON object of at most 4 KB.' };
+
+  liveTokens = tokens - 1;
+  liveRefilledAt = now;
+  const sender = liveRow(devViewer)!;
+  liveSignal({ type: 'message', message: { data, profile_id: sender.profile_id, username: sender.username } });
+  return { ok: true };
 }
 
 export function installDevPotok(): PotokApi {

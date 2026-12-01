@@ -31,7 +31,7 @@ export type PotokError = {
     | "invalid_group"
     /** `createPlace`: a name, kind, place or pin it does not take. */
     | "invalid_place"
-    /** `showGroup` from inside what `showGroup` opened. */
+    /** Not where the app runs: `showGroup` from inside what `showGroup` opened, the live room in a sheet over a map, `openLogin` but for a guest. */
     | "unavailable"
     | "invalid_emoji"
     | "invalid_date"
@@ -133,6 +133,21 @@ export type PotokSaveEventReply = {
   event_id: number;
   /** False when the key had an event already, which is now changed (and back, if it was cancelled). */
   created: boolean;
+};
+
+/** Someone in the app's live room (`joinLive`, `onPresence`): one row per profile, however many pages they have open. */
+export type PotokLiveProfile = {
+  profile_id: number;
+  username: string;
+  profile_picture_url: string;
+};
+
+/** What another page sent to the app's live room (`onBroadcast`); nothing of it is stored. */
+export type PotokLiveMessage<T extends object = PotokData> = {
+  data: T;
+  /** The sender's profile, set by Potok: a page cannot send in someone else's name. */
+  profile_id: number;
+  username: string;
 };
 
 /** A data value, as returned by insert and sent to new value listeners. */
@@ -1472,6 +1487,40 @@ export type PotokSdk = {
     listener: (value: PotokValue<T>) => void,
     options?: { scope?: "group" },
   ): () => void;
+  /**
+   * Joins the app's live room: the members who have this app of this group
+   * open and joined, on any device. Resolves to everyone in the room now, the
+   * viewer included, and from then on `onPresence` hears every change and
+   * `onBroadcast` what the others send. Nothing in the room is stored.
+   * Members only (`not_a_member`), and only on the group's page (`unavailable`
+   * in a sheet over a map). The page is in the room while the app can be on
+   * screen: changing the tab or the app, or leaving the group, takes it out,
+   * and coming back puts it in again. Calling it again does no harm.
+   */
+  joinLive(): Promise<{ ok: true; profiles: PotokLiveProfile[] } | PotokError>;
+  /** Leaves the live room: the others hear it in `onPresence`. */
+  leaveLive(): Promise<{ ok: true } | PotokError>;
+  /**
+   * Sends `data`, a JSON object of at most 4 KB (`invalid_value`), to everyone
+   * else in the live room, at once and never stored. The sending page does not
+   * hear it, the viewer's other pages do. A page sends 40 in a row, refilled
+   * over 2 seconds (`rate_limited`), apart from the limit on writes. A member
+   * may send without joining, and only hears nothing.
+   */
+  broadcast<T extends object = PotokData>(data: T | string): Promise<{ ok: true } | PotokError>;
+  /**
+   * Gets every message another page sent to the live room, with the sender
+   * Potok vouches for. Only while the page is in the room. Returns a function
+   * that removes the listener.
+   */
+  onBroadcast<T extends object = PotokData>(listener: (message: PotokLiveMessage<T>) => void): () => void;
+  /**
+   * Gets everyone in the live room when `joinLive` resolves and whenever
+   * someone comes or goes; the list may also come again unchanged (another
+   * page of someone already there). Returns a function that removes the
+   * listener.
+   */
+  onPresence(listener: (profiles: PotokLiveProfile[]) => void): () => void;
   /** How a map is drawn: tiles, where it opens, every pin, and what the viewer may do on it. */
   getMapConfig(): Promise<({ ok: true } & PotokMapConfig) | PotokError>;
   /** The sub-groups right under this group that the viewer sees and that have a place, up to 2000. */
