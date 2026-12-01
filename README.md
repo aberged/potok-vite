@@ -112,6 +112,11 @@ U kodu aplikacije `potok` je legacy API sa `#group-panel-description`, a `window
 | `listValues(options?)` | `{ok: true, values, has_more, total}`, najviše 200 vrednosti po pozivu (podrazumevano 50) |
 | `aggregateValues(options?)` | `{ok: true, total, fields, buckets, other}`: zbir, prosek, najmanji i najveći broj, izračunati u bazi, nad istim vrednostima koje bi `listValues` listao sa istim filterima. Opcije su ispod |
 | `onNewValue(listener, {scope?})` | funkciju za odjavu; `listener` dobija svaku novu vrednost ove aplikacije, a uz `scope: "group"` i ostalih aplikacija grupe |
+| `joinLive()` | `{ok: true, profiles}`: ulazak u uživo sobu ove aplikacije u ovoj grupi, među članove koji je imaju otvorenu i ušli su. `profiles` je ko je sada u sobi, i gledalac. Od tada `onPresence` čuje ko dolazi i odlazi, a `onBroadcast` šta ostali šalju. Samo za članove i samo na stranici grupe (u sheet-u preko mape `unavailable`). Može da se zove ponovo |
+| `leaveLive()` | `{ok: true}`: izlazak iz uživo sobe |
+| `broadcast(data)` | `{ok: true}`: JSON objekat do 4 KB (`invalid_value` preko toga) odmah ide svima ostalima u sobi i nikad se ne čuva. Stranica koja šalje ga ne dobija, a druge stranice istog gledaoca dobijaju. Najviše 40 zaredom, obnova tokom 2 s (`rate_limited`), odvojeno od limita upisa |
+| `onBroadcast(listener)` | funkciju za odjavu; `listener` dobija `{data, profile_id, username}` za svaku poruku druge stranice u sobi, a pošiljaoca upisuje Potok |
+| `onPresence(listener)` | funkciju za odjavu; `listener` dobija sve u sobi, `[{profile_id, username, profile_picture_url}]`, jedan red po profilu, kad se `joinLive` završi i kad god neko dođe ili ode |
 | `getCurrentProfile()` | profil ili `null`. U `details` (`first_name`, `last_name`, `occupation`, `place`, `phone`, `email`, `website`) i `description` je samo ono što profil pokazuje članovima ove grupe; čega nema, toga nema ni u `details`, a `description` je `null` |
 | `getDescription()`, `updateDescription(html, {descriptionFormat?})` | `{ok: true, group}` za opis ove aplikacije |
 | `listSubgroups(name, {limit?, beforeId?, from?, to?, aroundId?, brief?})` | `{ok: true, groups, has_more, has_newer}`: grupe ispod direktne podgrupe sa tačnim imenom `name` (ili sa tim `id`-jem, kad je `name` broj: ostaje i kad se podgrupa preimenuje), ili ispod grupe odmah ispod nje, po `id`-ju (rubrika sajta u `.site`); `brief: true` umesto celog `description_html` daje `summary`, tekst kartice do 200 znakova, od najnovije, najviše 50 po pozivu (podrazumevano 20). `from` i `to` su trenuci u ISO 8601 sa zonom i ostavljaju grupe objavljene u tom periodu: `from` ulazi u period, a `to` ne ulazi. `aroundId` umesto prve strane daje grupe oko te jedne, ma koliko duboko stajala: do `limit` sa svake strane, a `has_newer` kaže da iznad njih ima još. Grupa koje nema u listi daje prvu stranu, pa proveri da li je `id` u `groups` |
@@ -230,6 +235,7 @@ Razlike u odnosu na potok:
 - Nema daisyUI stilova stranice, pa klase poput `btn` ili `table` u dev-u nisu stilizovane.
 - Nema drugih korisnika, limita upisa ni grešaka poput `not_a_member` i `stale_app`.
 - Nove vrednosti ne prelaze iz jednog taba u drugi, pa aplikacija na `/?app=2` ne dobija uživo vrednosti upisane na `/`.
+- Uživo soba (`joinLive`, `broadcast`, `onBroadcast`, `onPresence`) ide preko `BroadcastChannel`-a, pa radi među tabovima istog pregledača, po jedna soba za svaki `?app=`. Gledalac je ono što `window.potok.getCurrentProfile()` kaže u tom trenutku, pa dev alati aplikacije koji glume više ljudi u više tabova ne treba da je menjaju. Tab koji se zatvori javlja odlazak (`pagehide`).
 
 ## Pravila i zamke
 

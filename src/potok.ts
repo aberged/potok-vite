@@ -1515,6 +1515,48 @@ export type PotokSdk = {
    * removes the listener.
    */
   onSubgroupsChange(listener: () => void): () => void;
+  /**
+   * Puts the viewer in the app's live room: the members who have this app of
+   * this group open and joined. Gives everyone in the room now, the viewer
+   * too; from then on `onPresence` hears who comes and goes and `onBroadcast`
+   * what the others send. Members only, on the group's page (`unavailable` in
+   * a sheet over a map). Calling it again does no harm.
+   */
+  joinLive(): Promise<{ ok: true; profiles: PotokLiveProfile[] } | PotokError>;
+  /** Takes the viewer out of the app's live room. */
+  leaveLive(): Promise<{ ok: true } | PotokError>;
+  /**
+   * Sends a JSON object of at most 4 KB (`invalid_value` past that) to
+   * everyone else in the app's live room, at once and never stored. A page
+   * sends 40 in a row, refilled over 2 s (`rate_limited`), apart from writes.
+   */
+  broadcast<T extends object = PotokData>(data: T | string): Promise<{ ok: true } | PotokError>;
+  /**
+   * Gets every message another page sent to the app's live room, with its
+   * sender as Potok knows it. The page that sent it does not get it. Returns a
+   * function that removes the listener.
+   */
+  onBroadcast<T extends object = PotokData>(listener: (message: PotokLiveMessage<T>) => void): () => void;
+  /**
+   * Gets everyone in the app's live room, one row per profile, when
+   * `joinLive` resolves and whenever someone comes or goes. Returns a function
+   * that removes the listener.
+   */
+  onPresence(listener: (profiles: PotokLiveProfile[]) => void): () => void;
+};
+
+/** Someone in an app's live room (`joinLive`, `onPresence`). */
+export type PotokLiveProfile = {
+  profile_id: number;
+  username: string;
+  profile_picture_url: string | null;
+};
+
+/** A message to an app's live room (`onBroadcast`); `profile_id` is the sender's, set by Potok. */
+export type PotokLiveMessage<T extends object = PotokData> = {
+  data: T;
+  profile_id: number;
+  username: string;
 };
 
 /** Legacy API (`#group-panel-description`.potok). */

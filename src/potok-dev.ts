@@ -34,6 +34,8 @@ import type {
   PotokPlaceShape,
   PotokPoll,
   PotokPollListOptions,
+  PotokLiveMessage,
+  PotokLiveProfile,
   PotokProcess,
   PotokProcessCondition,
   PotokProcessFlow,
@@ -110,6 +112,10 @@ import type {
 // rules of the app's config like the server does, for the viewer `?viewer=`
 // plays: see "Collections and rules" below. A rule's process runs its graph
 // in the page: see "Processes of the app's collections" below.
+//
+// The app's live room (`joinLive`, `broadcast`, ...) goes through a
+// BroadcastChannel, so it works across the tabs of one browser: see "The
+// app's live room" below.
 
 const VALUES_STORAGE_KEY = 'potok-dev:values';
 const SUBGROUPS_STORAGE_KEY = 'potok-dev:subgroups';
@@ -272,6 +278,117 @@ function loadEvents(): Record<string, DevEvent> {
 
 function saveEvents(events: Record<string, DevEvent>) {
   localStorage.setItem(EVENTS_STORAGE_KEY, JSON.stringify(events));
+}
+
+// --- The app's live room, across the tabs of this browser ---
+//
+// Potok keeps it with PubSub and Presence (GroupLive.Show.AppLive). Here a
+// BroadcastChannel per app plays the server: a tab that joins says who it is,
+// the tabs in the room answer who they are, and a tab that goes away says so.
+// The viewer is whoever `window.potok.getCurrentProfile()` says at the time,
+// so an app's own dev tools that play several people in several tabs need
+// nothing more. Nothing is stored, as in Potok.
+
+const LIVE_BURST = 40;
+const LIVE_WINDOW_MS = 2_000;
+const LIVE_MAX_BYTES = 4_096;
+
+type LivePost =
+  | { kind: 'join' | 'here'; tab: string; profile: PotokLiveProfile }
+  | { kind: 'leave'; tab: string }
+  | { kind: 'message'; tab: string; message: PotokLiveMessage };
+
+const broadcastListeners = new Set<(message: PotokLiveMessage) => void>();
+const presenceListeners = new Set<(profiles: PotokLiveProfile[]) => void>();
+const liveTab = Math.random().toString(36).slice(2);
+/** The tabs in the room, this one too: tab -> profile. */
+const liveTabs = new Map<string, PotokLiveProfile>();
+let liveSelf: PotokLiveProfile | null = null;
+let liveChannel: BroadcastChannel | null = null;
+let liveTokens = LIVE_BURST;
+let liveRefilledAt = Date.now();
+
+function liveProfiles(): PotokLiveProfile[] {
+  const byId = new Map<number, PotokLiveProfile>();
+  liveTabs.forEach((profile) => byId.set(profile.profile_id, profile));
+  return [...byId.values()].sort((a, b) => a.username.localeCompare(b.username) || a.profile_id - b.profile_id);
+}
+
+function tellLive<T>(listeners: Set<(payload: T) => void>, payload: T) {
+  listeners.forEach((listener) => {
+    try {
+      listener(payload);
+    } catch (error) {
+      console.error(error);
+    }
+  });
+}
+
+function openLiveChannel(): BroadcastChannel {
+  if (liveChannel) return liveChannel;
+
+  const channel = new BroadcastChannel(`potok-dev:live:${ownDescriptionId ?? ''}`);
+  channel.onmessage = (event: MessageEvent<LivePost>) => {
+    const post = event.data;
+    // Only a tab in the room hears it.
+    if (!liveSelf || !post || post.tab === liveTab) return;
+
+    if (post.kind === 'join' || post.kind === 'here') {
+      const known = liveTabs.has(post.tab);
+      liveTabs.set(post.tab, post.profile);
+      if (post.kind === 'join') channel.postMessage({ kind: 'here', tab: liveTab, profile: liveSelf } satisfies LivePost);
+      if (!known) tellLive(presenceListeners, liveProfiles());
+    } else if (post.kind === 'leave') {
+      if (liveTabs.delete(post.tab)) tellLive(presenceListeners, liveProfiles());
+    } else if (post.kind === 'message') {
+      tellLive(broadcastListeners, post.message);
+    }
+  };
+  window.addEventListener('pagehide', () => {
+    if (liveSelf) channel.postMessage({ kind: 'leave', tab: liveTab } satisfies LivePost);
+  });
+  liveChannel = channel;
+  return channel;
+}
+
+/** The viewer as the room knows them, or why they may not be in it. */
+async function liveViewer(fallback: PotokProfile | null): Promise<{ ok: true; profile: PotokLiveProfile } | PotokError> {
+  if (viewerId === null) return { ok: false, error: 'forbidden', message: 'Your roles in this group do not allow that.' };
+  if (!viewerMember) return { ok: false, error: 'not_a_member', message: "Only the group's members join its apps' live rooms." };
+
+  const sdk = (globalThis as { potok?: Partial<PotokSdk> }).potok;
+  const profile = (await sdk?.getCurrentProfile?.().catch(() => null)) ?? fallback;
+  if (!profile) return { ok: false, error: 'forbidden', message: 'Your roles in this group do not allow that.' };
+  return {
+    ok: true,
+    profile: { profile_id: profile.id, username: profile.username, profile_picture_url: profile.profile_picture_url ?? null },
+  };
+}
+
+function takeLiveToken(): boolean {
+  const now = Date.now();
+  liveTokens = Math.min(LIVE_BURST, liveTokens + ((now - liveRefilledAt) * LIVE_BURST) / LIVE_WINDOW_MS);
+  liveRefilledAt = now;
+  if (liveTokens < 1) return false;
+  liveTokens -= 1;
+  return true;
+}
+
+/** A message as Potok takes it: a JSON object, or its text, of at most 4 KB. */
+function liveData(data: unknown): Record<string, unknown> | null {
+  let parsed: unknown = data;
+  let text: string;
+  try {
+    if (typeof data === 'string') {
+      text = data;
+      parsed = JSON.parse(data);
+    } else text = JSON.stringify(data ?? null);
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+  if (new TextEncoder().encode(text).length > LIVE_MAX_BYTES) return null;
+  return parsed as Record<string, unknown>;
 }
 
 // Places that did not fit in localStorage, until the next reload.
@@ -3864,6 +3981,55 @@ function createSdk(server: DevServer): PotokSdk {
 
       subgroupListeners.add(listener);
       return () => subgroupListeners.delete(listener);
+    },
+
+    async joinLive() {
+      const viewer = await liveViewer(server.currentProfile().profile);
+      if (!viewer.ok) return viewer;
+
+      liveSelf = viewer.profile;
+      liveTabs.set(liveTab, liveSelf);
+      openLiveChannel().postMessage({ kind: 'join', tab: liveTab, profile: liveSelf } satisfies LivePost);
+      const profiles = liveProfiles();
+      tellLive(presenceListeners, profiles);
+      return { ok: true, profiles };
+    },
+
+    async leaveLive() {
+      if (liveSelf) openLiveChannel().postMessage({ kind: 'leave', tab: liveTab } satisfies LivePost);
+      liveSelf = null;
+      liveTabs.clear();
+      return { ok: true };
+    },
+
+    async broadcast(data) {
+      const viewer = await liveViewer(server.currentProfile().profile);
+      if (!viewer.ok) return viewer;
+
+      const parsed = liveData(data);
+      if (!parsed) return { ok: false, error: 'invalid_value', message: 'A message is a JSON object of at most 4 KB.' };
+      if (!takeLiveToken()) {
+        return { ok: false, error: 'rate_limited', message: 'Too many messages in a short time. Try again shortly.' };
+      }
+
+      const message: PotokLiveMessage = { data: parsed, profile_id: viewer.profile.profile_id, username: viewer.profile.username };
+      openLiveChannel().postMessage({ kind: 'message', tab: liveTab, message } satisfies LivePost);
+      return { ok: true };
+    },
+
+    onBroadcast(listener) {
+      if (typeof listener !== 'function') return () => {};
+
+      const added = listener as (message: PotokLiveMessage) => void;
+      broadcastListeners.add(added);
+      return () => broadcastListeners.delete(added);
+    },
+
+    onPresence(listener) {
+      if (typeof listener !== 'function') return () => {};
+
+      presenceListeners.add(listener);
+      return () => presenceListeners.delete(listener);
     },
   };
 }
