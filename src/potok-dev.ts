@@ -4116,8 +4116,8 @@ function devHash(html: string): string {
 // `?viewer=member` comes in as someone else. Nothing is stored, as in potok.
 
 const LIVE_NAME = `potok-dev:live:${ownDescriptionId ?? 'default'}`;
-const LIVE_BURST = 40;
-const LIVE_WINDOW_MS = 2_000;
+const LIVE_BURST = 60;
+const LIVE_WINDOW_MS = 1_000;
 const LIVE_MAX_BYTES = 4_096;
 // How often a tab in the room looks for a tab that closed without a word.
 const LIVE_CHECK_MS = 5_000;
@@ -4321,7 +4321,7 @@ async function broadcastDevLive(text: string): Promise<{ ok: true } | PotokError
   if (devViewer === 'guest') return liveForbidden;
   if (!viewerMember) return liveNotMember;
 
-  // 40 in a row, refilled over 2 s; a refused message takes no token.
+  // 60 in a row, refilled over 1 s; a refused message takes no token.
   const now = performance.now();
   const tokens = Math.min(LIVE_BURST, liveTokens + ((now - liveRefilledAt) * LIVE_BURST) / LIVE_WINDOW_MS);
   if (tokens < 1) {

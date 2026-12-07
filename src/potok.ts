@@ -1503,9 +1503,10 @@ export type PotokSdk = {
   /**
    * Sends `data`, a JSON object of at most 4 KB (`invalid_value`), to everyone
    * else in the live room, at once and never stored. The sending page does not
-   * hear it, the viewer's other pages do. A page sends 40 in a row, refilled
-   * over 2 seconds (`rate_limited`), apart from the limit on writes. A member
-   * may send without joining, and only hears nothing.
+   * hear it, the viewer's other pages do. A page sends 60 in a row, refilled
+   * over 1 second (`rate_limited`), apart from the limit on writes, so a game
+   * may send one every frame. A member may send without joining, and only
+   * hears nothing.
    */
   broadcast<T extends object = PotokData>(data: T | string): Promise<{ ok: true } | PotokError>;
   /**
