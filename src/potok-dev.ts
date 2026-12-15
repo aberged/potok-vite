@@ -281,6 +281,16 @@ let devTasks: PotokTask[] = [
   },
 ];
 
+// In potok a dialog over the app shows the decision, and the viewer may change
+// the comment there. Returns the comment, or undefined when they give up.
+function confirmDecision(outcome: string, comment: unknown): string | undefined {
+  const text = typeof comment === 'string' ? comment.trim().slice(0, MAX_PROCESS_COMMENT) : '';
+  const question = `[potok-dev] completeTask: in potok a dialog asks the viewer.\n\nIs this your decision? ${outcome}`;
+  return window.prompt(`${question}\n\nA comment, if you like:`, text)?.trim().slice(0, MAX_PROCESS_COMMENT);
+}
+
+const notConfirmed: PotokError = { ok: false, error: 'cancelled', message: 'The decision was not confirmed.' };
+
 // A task is done: it leaves the list, and the app hears of it.
 function finishDevTask(id: number) {
   devTasks = devTasks.filter((task) => task.id !== id);
@@ -2294,6 +2304,8 @@ function createServer(el: HTMLElement) {
         return { ok: false, error: 'invalid_value', message: 'Could not create value.' };
       }
 
+      if (byteSize(data) > MAX_VALUE_BYTES) return { ok: false, error: 'too_large', message: 'That is too much to save.' };
+
       syncValues();
       const now = timestamp();
       const author = devViewerProfile() ?? devProfile;
@@ -3666,7 +3678,8 @@ function createServer(el: HTMLElement) {
       return { ok: true, processes };
     },
 
-    // Engine.complete_task/5, with the refusals in its order.
+    // Engine.complete_task/5, with the refusals in its order, and the viewer's
+    // word between them and the write.
     completeProcessTask(
       id: number,
       element: unknown,
@@ -3690,7 +3703,10 @@ function createServer(el: HTMLElement) {
       if (!devRule(loadConfig(), instance.collection).process) return { ok: false, error: 'process_inactive' };
       if (!viewerRoleKeys[devViewer].includes(task.role)) return forbidden;
 
-      const text = typeof comment === 'string' ? comment.trim().slice(0, MAX_PROCESS_COMMENT) || null : null;
+      const confirmed = confirmDecision(outcome, comment);
+      if (confirmed === undefined) return notConfirmed;
+
+      const text = confirmed || null;
       instance.log.push({ at: timestamp(), element, outcome, comment: text, by: viewerId });
       instance.results[element] = { outcome, comment: text, by: viewerNames.get(viewerId) ?? null };
       instance.element = flowsOut(instance.graph, element).find((flow) => flow.outcome === outcome)!.to;
@@ -4040,10 +4056,13 @@ function createSdk(server: DevServer): PotokSdk {
       if (task.element !== element) return { ok: false, error: 'not_waiting' };
       if (!task.outcomes.includes(outcome)) return { ok: false, error: 'invalid_outcome' };
 
+      const confirmed = confirmDecision(outcome, options.comment);
+      if (confirmed === undefined) return notConfirmed;
+
       finishDevTask(id);
 
       const at = timestamp();
-      const comment = options.comment?.trim().slice(0, MAX_PROCESS_COMMENT) || null;
+      const comment = confirmed || null;
 
       return {
         ok: true as const,

@@ -35,8 +35,10 @@ export type PotokError = {
     | "unavailable"
     | "invalid_emoji"
     | "invalid_date"
-    /** The viewer closed the picker of `pickEmoji`. */
+    /** The viewer closed the picker of `pickEmoji`, or did not confirm the decision of `completeTask`. */
     | "cancelled"
+    /** `completeTask`: another decision is still open for the viewer to confirm. */
+    | "busy"
     | "unknown_method"
     /** The call came from an app that is no longer on screen. */
     | "stale_app"
@@ -50,6 +52,7 @@ export type PotokError = {
     | "already_answered"
     /** The scores are out, so the value no longer changes. */
     | "released"
+    /** A value over 64 KB as JSON, the config over 512 KB. */
     | "too_large"
     | "invalid_collection"
     /** `saveConfig`: rules that cannot hold; `reason` says which. */
@@ -66,7 +69,7 @@ export type PotokError = {
     | "invalid_match"
     /** `aggregateValues`: a bad key, path or too many fields. */
     | "invalid_aggregate"
-    /** A count or sum took over 5 seconds; a map's view took over 4. */
+    /** A count, a sum or a filtered page of values took over 5 seconds; a map's view took over 4. */
     | "timeout"
     /** `saveConfig`: the graph of a collection's process cannot hold; `collection`, `path` and `reason` say where. */
     | "invalid_process"
@@ -1173,7 +1176,11 @@ export type PotokSdk = {
   setNotifications(collection: string, on: boolean): Promise<{ ok: true; on: boolean } | PotokError>;
   /** For editors: makes the app's "Files" and "Private files" groups if missing. */
   ensureFileGroups(): Promise<{ ok: true; files: { public?: number; private?: number } } | PotokError>;
-  /** An address the frame can show a file by, for ten minutes. */
+  /**
+   * An address the frame can show a file by, for ten minutes: of a file sent
+   * with a value of this app, for a viewer who may open it. Any other file is
+   * `not_found`.
+   */
   fileUrl(
     id: number,
   ): Promise<{ ok: true; url: string; name: string; type: string; size: number } | PotokError>;
@@ -1472,10 +1479,13 @@ export type PotokSdk = {
    */
   openProcessForm(id: number): Promise<{ ok: true } | PotokError>;
   /**
-   * Finishes the task the instance `id` waits on at `element`, picking
-   * `outcome`, for someone holding its role: of the app's own process
+   * Asks the viewer, someone holding the task's role, to finish the task the
+   * instance `id` waits on at `element` by `outcome`: of the app's own process
    * (`listProcesses`) or a drawn decision that waits for the viewer
-   * (`listWaiting`). `comment` (at most 1000 characters) goes into its log.
+   * (`listWaiting`). Potok's dialog over the app shows the outcome and
+   * `comment` (at most 1000 characters), which the viewer may change, and the
+   * call waits for as long as they take: `ok` once they confirm, `cancelled`
+   * if they close it. One at a time, or `busy`.
    */
   completeTask(
     id: number,
@@ -1525,8 +1535,8 @@ export type PotokSdk = {
    * else in the live room, at once and never stored. The sending page does not
    * hear it, the viewer's other pages do. A page sends 60 in a row, refilled
    * over 1 second (`rate_limited`), apart from the limit on writes, so a game
-   * may send one every frame. A member may send without joining, and only
-   * hears nothing.
+   * may send one every frame; in a room of more than 10 open pages each sends
+   * fewer. A member may send without joining, and only hears nothing.
    */
   broadcast<T extends object = PotokData>(data: T | string): Promise<{ ok: true } | PotokError>;
   /**
