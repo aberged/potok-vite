@@ -14,6 +14,15 @@
 // its config (`getConfig`, `saveConfig`): who writes, who reads everything and
 // who only their own. Those come only through the calls that name a
 // collection, and never through `onNewValue`.
+//
+// Which other groups an app gets depends on whose app it is. One of Potok's
+// builds gets what its viewer sees. Any other app gets a public group, and a
+// closed one only when the viewer sees it and so does everyone who may edit
+// the app's group: whoever writes an app can send on what it gets. Any other
+// group is `not_found` and in no list or count. That is what "the viewer sees"
+// means below. A closed group the app made itself it keeps until the page is
+// left; a draft shared by roles (`inheritRoleKeys`) has to name all the roles
+// that may edit, "admin" too.
 
 export type PotokContentFormat = "markdown" | "html";
 
@@ -42,7 +51,7 @@ export type PotokError = {
     | "unknown_method"
     /** The call came from an app that is no longer on screen. */
     | "stale_app"
-    /** No such sub-group or group, or the viewer cannot see it. */
+    /** No such sub-group or group, the viewer cannot see it, or an editor of the app cannot. */
     | "not_found"
     | "preview"
     | "disconnected"
@@ -795,7 +804,7 @@ export type PotokOwnGroup = {
   inherits_members: boolean;
   /** The parent's roles it inherits members by; empty for all of them. */
   inherit_role_keys: PotokRoleKey[];
-  /** null for a viewer who cannot see that group. */
+  /** null when the viewer, or someone who may edit this group, cannot see that group. */
   parent: { id: number; name: string; is_public: boolean; uses_api: boolean } | null;
   /** Its description goes to guests: what the groups it makes get (`applyAccessToChildren`). */
   for_guests?: boolean;
