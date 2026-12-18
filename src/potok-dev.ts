@@ -132,6 +132,8 @@ const PLACES_STORAGE_KEY = 'potok-dev:places';
 const PLACE_SHAPES_STORAGE_KEY = 'potok-dev:place-shapes';
 const SHAPE_LEVELS = [6, 8, 10, 12, 14, 16];
 const MAP_CONFIG_STORAGE_KEY = 'potok-dev:map-config';
+// The presets whose group is an app: their description is the app's HTML.
+const PLACE_APP_KINDS = ['feed', 'polls', 'questionnaire', 'map', 'orders', 'budget', 'site', 'projekti'];
 const EVENTS_STORAGE_KEY = 'potok-dev:events';
 const EVENT_KEY = /^[A-Za-z0-9._:-]{1,64}$/;
 const REMINDER_MINUTES = [0, 5, 15, 30, 60, 120, 1440, 2880, 10080];
@@ -485,6 +487,8 @@ function loadMapConfig(): PotokMapConfig {
     pins: { drop: '', glyph_transform: '', tones: {}, kinds: [], icons: [] },
     place_kinds: [],
     can_create_places: true,
+    can_describe_places: true,
+    can_upload_place_media: true,
     can_edit_view: true,
   };
 
@@ -3162,22 +3166,31 @@ function createServer(el: HTMLElement) {
 
       const name = typeof attrs.name === 'string' ? attrs.name.trim() : '';
       const kinds = config.place_kinds.map((kind) => kind.key);
+      const format = attrs.descriptionFormat ?? 'markdown';
+      const described = attrs.description !== undefined;
       const valid =
         name !== '' &&
         (kinds.length === 0 || kinds.includes(attrs.kind)) &&
         typeof attrs.lat === 'number' &&
         Math.abs(attrs.lat) <= 90 &&
         typeof attrs.lng === 'number' &&
-        Math.abs(attrs.lng) <= 180;
+        Math.abs(attrs.lng) <= 180 &&
+        (!described ||
+          (config.can_describe_places &&
+            typeof attrs.description === 'string' &&
+            (format === 'markdown' || format === 'html') &&
+            !PLACE_APP_KINDS.includes(attrs.kind)));
 
       if (!valid) return { ok: false, error: 'invalid_place', message: 'Could not save the group.' };
 
       const places = loadPlaces();
-      const place: PotokPlace = {
-        id: Math.max(
+      const id =
+        Math.max(
           places.reduce((max, row) => Math.max(max, row.id), 0),
           children.reduce((max, row) => Math.max(max, row.id), 0),
-        ) + 1,
+        ) + 1;
+      const place: PotokPlace = {
+        id,
         name,
         lat: attrs.lat,
         lng: attrs.lng,
@@ -3190,6 +3203,24 @@ function createServer(el: HTMLElement) {
       };
 
       savePlaces([...places, place]);
+
+      // A place is a group: with a description it also stands among the
+      // sub-groups the app reads, as in potok.
+      if (described) {
+        const child = applyAttrs(newChild(id, name, null), {
+          name,
+          description: attrs.description,
+          descriptionFormat: format,
+          isPublic: attrs.isPublic,
+          lat: attrs.lat,
+          lng: attrs.lng,
+          pin: attrs.pin ?? null,
+        });
+
+        children = [...children, child];
+        saveChildren(children);
+      }
+
       setTimeout(() => subgroupListeners.forEach((listener) => listener()));
 
       return { ok: true, place };

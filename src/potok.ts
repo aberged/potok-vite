@@ -872,6 +872,10 @@ export type PotokMapConfig = {
   place_kinds: { key: string; title: string }[];
   /** `createPlace` works for this viewer: a member who may make sub-groups here. */
   can_create_places: boolean;
+  /** `createPlace` takes a description here, as written from a group's template. */
+  can_describe_places: boolean;
+  /** A place's description may carry pictures and videos from the device here, for whoever may add a place. */
+  can_upload_place_media: boolean;
   /** The viewer may edit this group, so may save the map's view in its config. */
   can_edit_view: boolean;
 };
@@ -1000,6 +1004,10 @@ export type PotokPlaceAttrs = {
   isPublic?: boolean;
   /** A key of `pins.icons` or "picture"; left out, the kind's. */
   pin?: string;
+  /** The place's description at once, as a template rendered it; none for an app's kind. */
+  description?: string;
+  /** `"markdown"` when left out. */
+  descriptionFormat?: PotokContentFormat;
 };
 
 export type PotokSubgroupListOptions = {
@@ -1198,12 +1206,12 @@ export type PotokSdk = {
     file: File | Blob,
     options: { collection: string; slot: string; onProgress?: (percent: number) => void },
   ): Promise<{ ok: true; file: PotokUploadedFile } | PotokError>;
-  /** For editors: a picture of the app itself, with an address in `file.url`. */
+  /** For editors, and for a member adding a place on a map: a picture of the app, with an address in `file.url`. */
   uploadImage(
     file: File | Blob,
     options?: { onProgress?: (percent: number) => void },
   ): Promise<{ ok: true; file: PotokUploadedFile } | PotokError>;
-  /** For editors: a picture or a video (mp4, webm, quicktime) of the app, with an address in `file.url`. */
+  /** For editors, and for a member adding a place on a map: a picture or a video of the app, with an address in `file.url`. */
   uploadMedia(
     file: File | Blob,
     options?: { onProgress?: (percent: number) => void },
